@@ -17,6 +17,13 @@ nonisolated enum BooksPageUpdate: Sendable {
 nonisolated enum BooksPageReader {
     private static let log = Logger(subsystem: "org.bookshelper.BooksHelper", category: "BooksText")
 
+    private struct TextNode {
+        let element: AXUIElement
+        let text: String
+        let range: NSRange
+        let frame: CGRect
+    }
+
     static func read(
         processID: pid_t, candidates: [BooksWindowCandidate], currentWindow: Int?, includeText: Bool = true
     ) -> BooksPageUpdate {
@@ -24,7 +31,13 @@ nonisolated enum BooksPageReader {
 
         let application = AXUIElementCreateApplication(processID)
         AXUIElementSetMessagingTimeout(application, 0.25)
-        guard let windows = attribute(kAXWindowsAttribute, of: application) as? [AXUIElement] else { return .retry }
+        guard var windows = attribute(kAXWindowsAttribute, of: application) as? [AXUIElement] else { return .retry }
+        // Books can expose its reading window through AXFocusedWindow before listing it in AXWindows.
+        if windows.isEmpty,
+           let focused = attribute(kAXFocusedWindowAttribute, of: application),
+           CFGetTypeID(focused) == AXUIElementGetTypeID() {
+            windows.append(focused as! AXUIElement)
+        }
         let standardWindows = windows.compactMap { window -> (AXUIElement, CGRect)? in
             guard attribute(kAXRoleAttribute, of: window) as? String == kAXWindowRole,
                   attribute(kAXSubroleAttribute, of: window) as? String == kAXStandardWindowSubrole,
@@ -76,7 +89,7 @@ nonisolated enum BooksPageReader {
     private static func readPages(
         _ pages: [AXUIElement], viewport: CGRect, deadline: ContinuousClock.Instant
     ) -> BooksReadingPage? {
-        var textBlocks: [(text: String, frame: CGRect)] = []
+        var textBlocks: [TextNode] = []
         var remainingNodes = 800
         for page in pages {
             collectText(
@@ -92,7 +105,12 @@ nonisolated enum BooksPageReader {
         let divider = BooksPageLayout.columnDivider(textFrames: textBlocks.map(\.frame), windowWidth: viewport.width)
         let isTwoColumn = divider != nil
         let layout = isTwoColumn || (remainingNodes > 0 && ContinuousClock.now < deadline) ? isTwoColumn : nil
-        let paragraphs = BooksPageLayout.makeParagraphs(from: textBlocks, in: viewport, divider: divider)
+        // Collect all visible text before making optional AX requests for styling.
+        let blocks = textBlocks.map { node in
+            let typography = ContinuousClock.now < deadline ? typography(of: node) : .init()
+            return BooksPageLayout.TextBlock(text: node.text, frame: node.frame, typography: typography)
+        }
+        let paragraphs = BooksPageLayout.makeParagraphs(from: blocks, in: viewport, divider: divider)
         return BooksReadingPage(content: .paragraphs(paragraphs), isTwoColumn: layout)
     }
 
@@ -105,7 +123,7 @@ nonisolated enum BooksPageReader {
 
     private static func collectText(
         in element: AXUIElement, viewport: CGRect,
-        textBlocks: inout [(text: String, frame: CGRect)],
+        textBlocks: inout [TextNode],
         remainingNodes: inout Int, deadline: ContinuousClock.Instant
     ) {
         guard remainingNodes > 0, ContinuousClock.now < deadline else { return }
@@ -120,9 +138,9 @@ nonisolated enum BooksPageReader {
         // paragraph nodes still intersect the reading window. Check the text itself.
         if role == kAXStaticTextRole || role == "AXHeading",
            let frame = frame(of: element), !frame.intersection(viewport).isEmpty,
-           let text = text(of: element) {
+           let (text, range) = text(of: element) {
             if textBlocks.last?.text != text || textBlocks.last?.frame != frame {
-                textBlocks.append((text, frame))
+                textBlocks.append(TextNode(element: element, text: text, range: range, frame: frame))
             }
             return
         }
@@ -141,14 +159,48 @@ nonisolated enum BooksPageReader {
             ?? attribute(kAXChildrenAttribute, of: element) as? [AXUIElement] ?? []
     }
 
-    private static func text(of element: AXUIElement) -> String? {
+    private static func text(of element: AXUIElement) -> (String, NSRange)? {
+        let nonWhitespace = CharacterSet.whitespacesAndNewlines.inverted
         for name in [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute] {
-            if let value = attribute(name, of: element) as? String {
-                let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !text.isEmpty { return text }
-            }
+            guard let value = attribute(name, of: element) as? NSString else { continue }
+            let first = value.rangeOfCharacter(from: nonWhitespace)
+            guard first.location != NSNotFound else { continue }
+            let last = value.rangeOfCharacter(from: nonWhitespace, options: .backwards)
+            let range = NSRange(location: first.location, length: NSMaxRange(last) - first.location)
+            return (value.substring(with: range), range)
         }
         return nil
+    }
+
+    private static func typography(of node: TextNode) -> BooksParagraph.Typography {
+        var range = CFRange(location: node.range.location, length: node.range.length)
+        guard let parameter = AXValueCreate(.cfRange, &range) else { return .init() }
+        var result: CFTypeRef?
+        guard AXUIElementCopyParameterizedAttributeValue(
+            node.element, kAXAttributedStringForRangeParameterizedAttribute as CFString, parameter, &result
+        ) == .success,
+            let attributed = result as? NSAttributedString,
+            attributed.length == node.range.length,
+            attributed.string.utf16.elementsEqual(node.text.utf16) else { return .init() }
+
+        let key = NSAttributedString.Key(kAXFontTextAttribute.takeUnretainedValue() as String)
+        let nameKey = kAXFontNameKey.takeUnretainedValue() as String
+        let sizeKey = kAXFontSizeKey.takeUnretainedValue() as String
+        let familyKey = kAXFontFamilyKey.takeUnretainedValue() as String
+        let visibleNameKey = kAXVisibleNameKey.takeUnretainedValue() as String
+        var runs: [BooksParagraph.FontRun] = []
+        attributed.enumerateAttribute(key, in: NSRange(location: 0, length: attributed.length)) { value, range, _ in
+            guard let values = value as? [String: Any],
+                  let name = values[nameKey] as? String,
+                  let size = values[sizeKey] as? NSNumber,
+                  size.doubleValue.isFinite, size.doubleValue > 0 else { return }
+            let font = BooksParagraph.Font(
+                name: name, family: values[familyKey] as? String, visibleName: values[visibleNameKey] as? String,
+                size: CGFloat(size.doubleValue)
+            )
+            runs.append(.init(range: range, font: font))
+        }
+        return .init(runs: runs)
     }
 
     private static func frame(of element: AXUIElement) -> CGRect? {

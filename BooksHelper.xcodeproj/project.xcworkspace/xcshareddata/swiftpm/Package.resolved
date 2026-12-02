@@ -1,5 +1,5 @@
 {
-  "originHash" : "3f0595af9bda2ded9324f895d063a75179850d084dc8eb0254f1fd4fd18344bf",
+  "originHash" : "ac089625227fac71d8ad08cd6659a7adf1572bacfa75635cceedc078584f627f",
   "pins" : [
     {
       "identity" : "ollama-swift",
@@ -8,6 +8,33 @@
       "state" : {
         "revision" : "549699a7c8f439015a48eb8ce6729d91ac09450a",
         "version" : "1.9.2"
+      }
+    },
+    {
+      "identity" : "openai",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/MacPaw/OpenAI.git",
+      "state" : {
+        "revision" : "fe89b3ba8793a21fc6c034058c394d4100d419e3",
+        "version" : "0.6.1"
+      }
+    },
+    {
+      "identity" : "swift-http-types",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/apple/swift-http-types",
+      "state" : {
+        "revision" : "bff4b6903cdc99dda49649dd52f46c11cfd3ed50",
+        "version" : "1.8.0"
+      }
+    },
+    {
+      "identity" : "swift-openapi-runtime",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/apple/swift-openapi-runtime",
+      "state" : {
+        "revision" : "b9ebb3f06f1dac717156a04f0919ad444cbcf8f5",
+        "version" : "1.13.4"
       }
     }
   ],

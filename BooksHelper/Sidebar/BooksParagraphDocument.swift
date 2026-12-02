@@ -68,7 +68,7 @@ final class BooksParagraphDocument: NSView {
         }
         for (index, paragraph) in paragraphs.enumerated() {
             if let prefix = paragraph.translationPrefix {
-                updateTranslation(at: index, prefix: prefix, canFade: canFade)
+                updateTranslation(at: index, prefix: prefix, font: paragraph.typography.primaryFont, canFade: canFade)
             } else {
                 removeTranslation(at: index)
             }
@@ -207,7 +207,7 @@ final class BooksParagraphDocument: NSView {
         }
     }
 
-    private func updateTranslation(at index: Int, prefix: String, canFade: Bool) {
+    private func updateTranslation(at index: Int, prefix: String, font: BooksParagraph.Font?, canFade: Bool) {
         let sources = paragraphViews[index]
         guard let sourceLayout = sources.first?.layoutManager else { return }
         let overlays: [NSTextView]
@@ -221,7 +221,7 @@ final class BooksParagraphDocument: NSView {
             }
         }
         guard let translation = overlays.first?.textStorage else { return }
-        let text = styledText(normalizedText(prefix), color: .labelColor)
+        let text = styledText(normalizedText(prefix), color: .labelColor, font: font)
         let textChanged = !translation.isEqual(to: text)
         let geometryChanged = zip(sources, overlays).contains { $0.frame != $1.frame }
         guard textChanged || geometryChanged else { return }
@@ -301,16 +301,63 @@ final class BooksParagraphDocument: NSView {
     }
 
     private func displayText(_ paragraph: BooksParagraph) -> NSAttributedString {
-        styledText(normalizedText(paragraph.text), color: paragraph.isTranslationPlaceholder ? .secondaryLabelColor : .labelColor)
+        let color: NSColor = paragraph.isTranslationPlaceholder ? .secondaryLabelColor : .labelColor
+        let font = paragraph.typography.primaryFont
+        guard !paragraph.typography.runs.isEmpty else {
+            let text = paragraph.isCodeBlock ? paragraph.text : normalizedText(paragraph.text)
+            return styledText(text, color: color, font: font)
+        }
+        let source = NSMutableAttributedString(attributedString: styledText(paragraph.text, color: color, font: font))
+        for run in paragraph.typography.runs {
+            source.addAttribute(.font, value: resolvedFont(run.font), range: run.range)
+        }
+        return paragraph.isCodeBlock ? source : normalizedSourceText(
+            source, separator: styledText(" ", color: color, font: font)
+        )
     }
 
-    private func styledText(_ text: String, color: NSColor) -> NSAttributedString {
+    private func normalizedSourceText(_ text: NSAttributedString, separator: NSAttributedString) -> NSAttributedString {
+        let string = text.string as NSString
+        let result = NSMutableAttributedString()
+        var start = 0
+        while start < string.length {
+            let remaining = NSRange(location: start, length: string.length - start)
+            let newline = string.rangeOfCharacter(from: .newlines, range: remaining)
+            let end = newline.location == NSNotFound ? string.length : newline.location
+            if start < end {
+                if result.length > 0 { result.append(separator) }
+                result.append(text.attributedSubstring(from: NSRange(location: start, length: end - start)))
+            }
+            start = newline.location == NSNotFound ? string.length : NSMaxRange(newline)
+        }
+        return result
+    }
+
+    private func styledText(_ text: String, color: NSColor, font: BooksParagraph.Font?) -> NSAttributedString {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = 3
         return NSAttributedString(string: text, attributes: [
-            .font: NSFont.systemFont(ofSize: 14),
+            .font: resolvedFont(font),
             .foregroundColor: color,
             .paragraphStyle: paragraph,
         ])
+    }
+
+    private func resolvedFont(_ font: BooksParagraph.Font?) -> NSFont {
+        guard let font else { return .systemFont(ofSize: 14) }
+        if let face = NSFont(name: font.name, size: font.size) { return face }
+        if let family = font.family,
+           let members = NSFontManager.shared.availableMembers(ofFontFamily: family),
+           let member = members.first(where: { member in
+               guard member.count >= 2, let face = member[0] as? String, let style = member[1] as? String else {
+                   return false
+               }
+               let names = [face, "\(family) \(style)"]
+               return names.contains(font.name) || font.visibleName.map(names.contains) == true
+           }),
+           let face = member.first as? String, let resolved = NSFont(name: face, size: font.size) {
+            return resolved
+        }
+        return NSFont(name: font.family ?? font.name, size: font.size) ?? .systemFont(ofSize: font.size)
     }
 }

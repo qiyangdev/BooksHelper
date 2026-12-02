@@ -22,17 +22,19 @@ BooksHelper 是一款 macOS 菜单栏应用。它在 Apple Books 阅读窗口旁
 
 1. 从 BooksHelper 的菜单栏图标选择「Enable Books Text Access…」，在系统设置的「隐私与安全性 → 辅助功能」中启用 BooksHelper。
 2. 在 Apple Books 里打开一本书。侧栏会出现在阅读窗口旁，并随翻页更新。
-3. 在菜单栏的「Translation → Translate To」选择目标语言。用侧栏顶部的「Translate」或「Summary」切换视图。
+3. 在菜单栏的「Translation → Translate To」选择目标语言。用侧栏顶部的「Translate」「Summary」或「Key Vocabulary」切换视图。
 
-BooksHelper 默认使用 macOS 系统翻译。若要用本机模型翻译，在「Translation → Engine」选择「Ollama」，再到「Translation → Model」选择模型。总结使用本机 Ollama，沿用相同的目标语言设置。
+BooksHelper 默认使用 macOS 系统翻译。若要用本机模型翻译，在「Translation → Engine」选择「Ollama」，再到「Translation → Model」选择模型。总结和重点词汇使用本机 Ollama。「Key Vocabulary」从当前可见页面提取最多六个词条，保留原文，并用目标语言给出简短定义。在该标签页中，可通过「Translation → Model」选择 Ollama 模型。
 
-使用 Ollama 时，译文和总结会边生成边显示。翻译过程中，尚未被译文覆盖的原文会留在原位。已完成的结果保存在内存缓存中，回翻时可以直接显示。
+要使用 OpenAI，在「Translation → OpenAI Settings…」保存 API Key，再到「Translation → Engine」选择「OpenAI」。密钥存入 macOS 钥匙串。OpenAI 只接收当前可见且需要翻译的正文，代码块在侧栏保留原样。
+
+使用 Ollama 或 OpenAI 翻译时，译文会边生成边显示。翻译过程中，尚未被译文覆盖的原文会留在原位。已完成的结果保存在内存缓存中，回翻时可以直接显示。
 
 ## 代码结构
 
 - `BooksHelper/Reading` 读取当前页，并确定各段落的位置。
 - `BooksHelper/Sidebar` 管理侧栏、文本排版和动画。
-- `BooksHelper/Translation` 处理系统翻译、Ollama 请求和结果缓存。
+- `BooksHelper/Translation` 处理系统翻译、Ollama 和 OpenAI 请求，以及结果缓存。
 - `BooksHelperTests` 和 `BooksHelperUITests` 分别存放单元测试和界面测试。
 - `Scripts/test-system-menu-bar.swift` 验证 macOS 菜单栏中的语言切换。
 

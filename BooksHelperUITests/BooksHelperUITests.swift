@@ -26,6 +26,37 @@ final class BooksHelperUITests: XCTestCase {
     }
 
     @MainActor
+    func testOpenAISettingsAcceptsKeyInSecureFieldAndClearsUnsavedDraftOnClose() {
+        let app = launchFixture()
+        let translationMenu = app.buttons["Translation"]
+        func openSettings() {
+            translationMenu.click()
+            let settings = app.menuItems["OpenAI Settings…"].firstMatch
+            XCTAssertTrue(settings.waitForExistence(timeout: 5))
+            settings.click()
+        }
+
+        openSettings()
+        let window = app.windows["OpenAI Settings"]
+        XCTAssertTrue(window.waitForExistence(timeout: 5))
+        let field = window.secureTextFields["OpenAI API Key"]
+        let save = window.toolbars.buttons["Save Key"]
+        XCTAssertTrue(field.exists)
+        XCTAssertTrue(save.exists)
+        XCTAssertFalse(save.isEnabled)
+
+        field.click()
+        field.typeText("unsaved-test-draft")
+        XCTAssertTrue(save.isEnabled)
+        window.buttons[XCUIIdentifierCloseWindow].click()
+
+        openSettings()
+        XCTAssertTrue(window.waitForExistence(timeout: 5))
+        XCTAssertTrue(field.exists)
+        XCTAssertFalse(save.isEnabled)
+    }
+
+    @MainActor
     func testOllamaModelPickerUpdatesTheSidebar() {
         let app = launchFixture()
         let menu = app.buttons["Translation"]

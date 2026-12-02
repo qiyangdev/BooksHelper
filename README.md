@@ -22,17 +22,19 @@ Signed and notarized builds are planned for GitHub Releases. In the meantime, yo
 
 1. Open BooksHelper and choose **Enable Books Text Access…** from its menu bar icon. Enable BooksHelper under **Privacy & Security → Accessibility** in System Settings.
 2. Open a book in Apple Books. The sidebar appears next to the reading window and follows you as you turn pages.
-3. Choose **Translation → Translate To** in the menu bar to set the output language. Use **Translate** or **Summary** at the top of the sidebar to switch views.
+3. Choose **Translation → Translate To** in the menu bar to set the output language. Use **Translate**, **Summary**, or **Key Vocabulary** at the top of the sidebar to switch views.
 
-BooksHelper uses macOS System Translation by default. To use a local model for translation, choose **Translation → Engine → Ollama**, then select a model in **Translation → Model**. Summaries use local Ollama and follow the same output language setting.
+BooksHelper uses macOS System Translation by default. To use a local model for translation, choose **Translation → Engine → Ollama**, then select a model in **Translation → Model**. Summaries and key vocabulary use local Ollama. **Key Vocabulary** shows up to six terms from the visible page in their original language, each with a short definition in the selected output language. While that tab is open, **Translation → Model** lets you choose its Ollama model.
 
-With Ollama, translations and summaries appear as the model generates them. During translation, the original text stays in place until the translated text covers it. Completed results are kept in memory for quick access when you return to a page.
+To use OpenAI, save your API key in **Translation → OpenAI Settings…**, then select **Translation → Engine → OpenAI**. The key is stored in the macOS Keychain. OpenAI receives the visible prose that needs translating, and code blocks stay in the sidebar as written.
+
+Ollama and OpenAI translations appear as the model generates them. During translation, the original text stays in place until the translated text covers it. Completed results are kept in memory for quick access when you return to a page.
 
 ## Project structure
 
 - `BooksHelper/Reading` reads the current page and finds the position of each paragraph.
 - `BooksHelper/Sidebar` manages the sidebar, text layout, and animations.
-- `BooksHelper/Translation` handles System Translation, Ollama requests, and cached results.
+- `BooksHelper/Translation` handles System Translation, Ollama and OpenAI requests, and cached results.
 - `BooksHelperTests` and `BooksHelperUITests` contain unit and UI tests.
 - `Scripts/test-system-menu-bar.swift` checks language switching from the macOS menu bar.
 

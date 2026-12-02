@@ -3,6 +3,33 @@ import Testing
 @testable import BooksHelper
 
 struct OllamaTranslationTests {
+    @Test func vocabularyKeepsDistinctTermsFromThePageWithDefinitions() throws {
+        let response = """
+            ```json
+            {"entries":[
+              {"term":" cache ","definition":" Stores data for reuse. "},
+              {"term":"cache","definition":"Duplicate."},
+              {"term":"queue","definition":"Not on this page."},
+              {"term":"latency","definition":" "}
+            ]}
+            ```
+            """
+        let entries = try OllamaTranslation.decodeVocabulary(response, paragraphs: ["A cache can reduce latency."])
+        #expect(entries == [.init(term: "cache", definition: "Stores data for reuse.")])
+        #expect((entries as NSArray) as? [BooksVocabularyEntry] == entries)
+        #expect(try OllamaTranslation.decodeVocabulary(#"{"entries":[]}"#, paragraphs: ["Hello."]).isEmpty)
+        #expect(throws: OllamaTranslation.Failure.incompleteResponse) {
+            try OllamaTranslation.decodeVocabulary(#"{"entries":[{"term":"queue","definition":"A line."}]}"#, paragraphs: ["Hello."])
+        }
+    }
+
+    @Test func vocabularyAcceptsTheTopLevelArrayReturnedWithoutSchemaSupport() throws {
+        let response = #"[{"term":"cache hit","definition":"A request served from the cache."}]"#
+        let entries = try OllamaTranslation.decodeVocabulary(response, paragraphs: ["A cache hit reduces latency."])
+        #expect(entries == [.init(term: "cache hit", definition: "A request served from the cache.")])
+        #expect(try OllamaTranslation.decodeVocabulary("[]", paragraphs: ["Hello."]).isEmpty)
+    }
+
     @Test func recognizesTruncationEvenWhenTheTranslationJSONIsComplete() {
         let response = Data(#"{"done":true,"done_reason":"length","message":{"content":"{\"translations\":[{\"id\":0,\"translation\":\"译文\"}]}"}}"#.utf8)
         #expect(OllamaTransport.isTruncated(response, statusCode: 200))
@@ -36,21 +63,21 @@ struct OllamaTranslationTests {
             {"translations":{"2":"第三段","0":"第一段"}}
             ```
             """
-        let result = try OllamaTranslation.decodeTranslations(content, expectedIDs: [0, 2])
+        let result = try TranslationParagraphs.decodeTranslations(content, expectedIDs: [0, 2])
         #expect(result == ["第一段", "第三段"])
     }
 
     @Test func publishesWholeParagraphsBeforeThePageFinishes() throws {
-        var stream = OllamaTranslation.ParagraphStream(expectedIDs: [0, 2])
+        var stream = TranslationParagraphs.Stream(expectedIDs: [0, 2])
         #expect(try stream.append(##"{"translations":{"2":"括号 } 和\"##).isEmpty)
         #expect(try stream.append(##""引号\"""##) == [.init(index: 2, text: #"括号 } 和"引号""#)])
-        #expect(throws: OllamaTranslation.Failure.incompleteResponse) { try stream.finish() }
+        #expect(throws: TranslationParagraphs.Failure.incompleteResponse) { try stream.finish() }
         #expect(try stream.append(#","0":"第一段"}}"#) == [.init(index: 0, text: "第一段")])
         #expect(try stream.finish() == ["第一段", #"括号 } 和"引号""#])
     }
 
     @Test func streamsPartialTextWithoutShowingJSONEscapes() throws {
-        var stream = OllamaTranslation.ParagraphStream(expectedIDs: [0])
+        var stream = TranslationParagraphs.Stream(expectedIDs: [0])
         #expect(try stream.append(##"{"translations":{"0":"前半\uD83D"##).isEmpty)
         #expect(stream.partialUpdate() == .init(index: 0, text: "前半"))
         #expect(try stream.append(##"\uDE00后半"##).isEmpty)
@@ -60,11 +87,11 @@ struct OllamaTranslationTests {
     }
 
     @Test func rejectsDuplicateParagraphsWhileStreaming() throws {
-        var stream = OllamaTranslation.ParagraphStream(expectedIDs: [0, 2])
+        var stream = TranslationParagraphs.Stream(expectedIDs: [0, 2])
         #expect(try stream.append(#"{"translations":{"2":"译文""#) == [
             .init(index: 2, text: "译文")
         ])
-        #expect(throws: OllamaTranslation.Failure.incompleteResponse) {
+        #expect(throws: TranslationParagraphs.Failure.incompleteResponse) {
             try stream.append(#","2":"重复"}}"#)
         }
     }
@@ -76,8 +103,8 @@ struct OllamaTranslationTests {
         #"{"translations":{"0":"第一段","2":"   "}}"#,
     ])
     func rejectsIncompleteOrMisalignedTranslations(_ content: String) {
-        #expect(throws: OllamaTranslation.Failure.incompleteResponse) {
-            try OllamaTranslation.decodeTranslations(content, expectedIDs: [0, 2])
+        #expect(throws: TranslationParagraphs.Failure.incompleteResponse) {
+            try TranslationParagraphs.decodeTranslations(content, expectedIDs: [0, 2])
         }
     }
 }

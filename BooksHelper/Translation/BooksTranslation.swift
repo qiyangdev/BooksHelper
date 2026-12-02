@@ -8,12 +8,13 @@ import os
 @Observable
 final class BooksTranslation: NSObject, NSMenuDelegate {
     enum Engine: String, CaseIterable {
-        case system, ollama
+        case system, ollama, openAI
 
         var title: String {
             switch self {
             case .system: String(localized: "System Translation")
             case .ollama: String(localized: "Ollama")
+            case .openAI: "OpenAI"
             }
         }
     }
@@ -21,11 +22,13 @@ final class BooksTranslation: NSObject, NSMenuDelegate {
     enum Backend: Equatable {
         case system
         case ollama(OllamaTranslation.LocalModel)
+        case openAI(credentialRevision: UUID)
 
         var cacheIdentifier: String {
             switch self {
             case .system: "system"
             case .ollama(let model): "ollama/\(model.name)/\(model.digest)"
+            case .openAI(let revision): "openai/\(OpenAITranslation.model)/\(revision)"
             }
         }
     }
@@ -51,11 +54,13 @@ final class BooksTranslation: NSObject, NSMenuDelegate {
         var prefixes: [Int: String] = [:]
 
         func displayParagraphs(from originals: [BooksParagraph]) -> [BooksParagraph] {
-            originals.enumerated().map { index, original in
-                guard original.text.rangeOfCharacter(from: .letters) != nil else { return original }
+            var index = 0
+            return originals.map { original in
+                guard original.isTranslatable else { return original }
+                defer { index += 1 }
                 var paragraph = original
                 if let translated = completed[index] {
-                    paragraph.text = translated
+                    paragraph.replaceWithTranslation(translated)
                 } else {
                     paragraph.translationPrefix = prefixes[index]
                     paragraph.isTranslationPlaceholder = true
@@ -87,10 +92,17 @@ final class BooksTranslation: NSObject, NSMenuDelegate {
     private var input: BooksPageContent?
     private var languagesTask: Task<Void, Never>?
     private let ollama = OllamaTranslation()
+    private let openAIKeychain = OpenAIKeychain()
+    private var openAICredentialRevision = UUID()
     @ObservationIgnored private var pageProgress: PageProgress?
-    @ObservationIgnored private var ollamaTask: Task<Void, Never>?
+    @ObservationIgnored private var requestTask: Task<Void, Never>?
     @ObservationIgnored private var modelListTask: Task<Void, Never>?
     @ObservationIgnored private var modelMenu: NSMenu?
+    @ObservationIgnored private lazy var openAISettings = OpenAISettingsWindow(keychain: openAIKeychain) { [weak self] in
+        guard let self else { return }
+        openAICredentialRevision = UUID()
+        if engine == .openAI, mode == .translation { prepareRequest() }
+    }
 #if DEBUG
     private var usesFixtureTranslation = false
     private var failsNextFixtureRequest = false
@@ -160,12 +172,17 @@ final class BooksTranslation: NSObject, NSMenuDelegate {
         input = content
         if case .paragraphs(let previousParagraphs) = previous,
            case .paragraphs(let paragraphs) = content,
-           previousParagraphs.map(\.text) == paragraphs.map(\.text) {
-            if case .paragraphs(let translated) = output {
+           previousParagraphs.map(\.text) == paragraphs.map(\.text),
+           mode != .translation || previousParagraphs.map(\.isTranslatable) == paragraphs.map(\.isTranslatable) {
+            if output == previous {
+                output = content
+            } else if case .paragraphs(let translated) = output {
                 if let pageProgress {
                     output = .paragraphs(pageProgress.displayParagraphs(from: paragraphs))
                 } else {
-                    showParagraphs(translated.map(\.text))
+                    showParagraphs(zip(previousParagraphs, translated).compactMap { original, result in
+                        original.isTranslatable ? result.text : nil
+                    })
                 }
             }
             return
@@ -174,16 +191,27 @@ final class BooksTranslation: NSObject, NSMenuDelegate {
     }
 
     private func prepareRequest() {
-        ollamaTask?.cancel()
-        ollamaTask = nil
+        requestTask?.cancel()
+        requestTask = nil
         request = nil
         pageProgress = nil
         guard case .paragraphs(let paragraphs) = input else {
             output = input
             return
         }
-        if mode == .summary {
+        switch mode {
+        case .summary:
             prepareSummary(paragraphs.map(\.text))
+            return
+        case .vocabulary:
+            prepareVocabulary(paragraphs.map(\.text))
+            return
+        case .translation:
+            break
+        }
+        let texts = paragraphs.filter(\.isTranslatable).map(\.text)
+        guard !texts.isEmpty else {
+            output = input
             return
         }
         guard let languages = availableTargets else {
@@ -210,6 +238,8 @@ final class BooksTranslation: NSObject, NSMenuDelegate {
                 return
             }
             backend = .ollama(selectedOllamaModel)
+        case .openAI:
+            backend = .openAI(credentialRevision: openAICredentialRevision)
         }
 #if DEBUG
         if usesFixtureTranslation {
@@ -227,12 +257,13 @@ final class BooksTranslation: NSObject, NSMenuDelegate {
             case .ollama(let model):
                 result = model.name == OllamaTranslation.defaultModel ? "Ollama fixture translation"
                     : "\(model.name) translation"
+            case .openAI:
+                result = "OpenAI fixture translation"
             }
-            showParagraphs(Array(repeating: result, count: paragraphs.count))
+            showParagraphs(Array(repeating: result, count: texts.count))
             return
         }
 #endif
-        let texts = paragraphs.map(\.text)
         let key = Self.cacheKey(paragraphs: texts, target: target, backend: backend)
         if let cached = translatedPages.object(forKey: key) as? [String] {
             showParagraphs(cached)
@@ -247,8 +278,13 @@ final class BooksTranslation: NSObject, NSMenuDelegate {
             let request = Request(paragraphs: texts, source: source, target: target, backend: backend)
             self.request = request
             showTranslationPlaceholders(for: paragraphs)
-            if case .ollama(let model) = backend {
-                ollamaTask = Task { [weak self] in await self?.translateUsingOllama(request, model: model) }
+            switch backend {
+            case .system:
+                break
+            case .ollama(let model):
+                requestTask = Task { [weak self] in await self?.translateUsingOllama(request, model: model) }
+            case .openAI:
+                requestTask = Task { [weak self] in await self?.translateUsingOpenAI(request) }
             }
         }
     }
@@ -283,11 +319,80 @@ final class BooksTranslation: NSObject, NSMenuDelegate {
         }
     }
 
+    private func translateUsingOpenAI(_ request: Request) async {
+        let key: String?
+        do {
+            key = try await openAIKeychain.load()
+        } catch {
+            guard self.request?.id == request.id, !Task.isCancelled else { return }
+            output = .translationUnavailable(String(localized: "Couldn’t read the OpenAI API key from your Keychain."))
+            return
+        }
+        guard self.request?.id == request.id, !Task.isCancelled else { return }
+        guard let key else {
+            output = .translationUnavailable(String(localized: "Add an OpenAI API key in OpenAI Settings."))
+            return
+        }
+        do {
+            let client = OpenAITranslation(apiKey: key)
+            let translated = try await client.translate(request.paragraphs, source: request.source, target: request.target) {
+                [weak self] index, text, isComplete in
+                self?.showTranslatedParagraph(text, at: index, for: request, isComplete: isComplete)
+            }
+            guard self.request?.id == request.id, !Task.isCancelled else { return }
+            cacheAndShow(translated, for: request)
+        } catch {
+            guard self.request?.id == request.id, !Task.isCancelled else { return }
+            output = .translationUnavailable(OpenAITranslation.errorMessage(for: error))
+        }
+    }
+
     func selectMode(_ mode: BooksSidebarMode) {
         guard self.mode != mode else { return }
+        let showsModelMenu = self.mode == .vocabulary
         self.mode = mode
-        if mode == .summary, selectedOllamaModel == nil { refreshOllamaModels() }
+        if showsModelMenu != (mode == .vocabulary) { updateMenu() }
+        if usesOllama, selectedOllamaModel == nil { refreshOllamaModels() }
         prepareRequest()
+    }
+
+    private func prepareVocabulary(_ paragraphs: [String]) {
+        guard let first = paragraphs.first else {
+            output = .vocabulary([])
+            return
+        }
+#if DEBUG
+        if usesFixtureTranslation {
+            output = .vocabulary([.init(term: first, definition: "A definition for the fixture term.")])
+            return
+        }
+#endif
+        guard let model = selectedOllamaModel else {
+            output = ollamaModelFailure ?? .extractingVocabulary
+            return
+        }
+        let target = target
+        let backend = Backend.ollama(model)
+        let key = ("vocabulary\n" + (Self.cacheKey(paragraphs: paragraphs, target: target, backend: backend) as String)) as NSString
+        if let entries = translatedPages.object(forKey: key) as? [BooksVocabularyEntry] {
+            output = .vocabulary(entries)
+            return
+        }
+        output = .extractingVocabulary
+        requestTask = Task { [weak self, ollama] in
+            do {
+                let entries = try await ollama.extractVocabulary(paragraphs, target: target, model: model)
+                guard let self, !Task.isCancelled else { return }
+                let textLength = entries.reduce(0) { $0 + $1.term.utf16.count + $1.definition.utf16.count }
+                translatedPages.setObject(entries as NSArray, forKey: key, cost: (key.length + textLength) * 2)
+                output = .vocabulary(entries)
+            } catch {
+                guard let self, !Task.isCancelled else { return }
+                output = .translationUnavailable(
+                    String(localized: "Ollama couldn’t find key vocabulary on this page. Check the selected model and try again.")
+                )
+            }
+        }
     }
 
     private func prepareSummary(_ paragraphs: [String]) {
@@ -309,7 +414,7 @@ final class BooksTranslation: NSObject, NSMenuDelegate {
             return
         }
         output = .summarizing
-        ollamaTask = Task { [weak self, ollama] in
+        requestTask = Task { [weak self, ollama] in
             do {
                 let summary = try await ollama.summarize(paragraphs, target: target, model: model) { [weak self] partial in
                     guard let self, !Task.isCancelled, mode == .summary else { return }
@@ -331,9 +436,7 @@ final class BooksTranslation: NSObject, NSMenuDelegate {
         let paragraphs = request.paragraphs
         let completed = pageProgress?.completed ?? [:]
         var translated = paragraphs.indices.map { completed[$0] ?? paragraphs[$0] }
-        let indices = paragraphs.indices.filter {
-            completed[$0] == nil && paragraphs[$0].rangeOfCharacter(from: .letters) != nil
-        }
+        let indices = paragraphs.indices.filter { completed[$0] == nil }
         guard !indices.isEmpty else {
             cacheAndShow(translated, for: request)
             return
@@ -388,12 +491,10 @@ final class BooksTranslation: NSObject, NSMenuDelegate {
 
     private func showParagraphs(_ translated: [String]) {
         pageProgress = nil
-        guard case .paragraphs(let paragraphs) = input, paragraphs.count == translated.count else { return }
-        output = .paragraphs(zip(paragraphs, translated).map { paragraph, text in
-            var translation = paragraph
-            translation.text = text
-            return translation
-        })
+        guard case .paragraphs(let paragraphs) = input,
+              paragraphs.filter(\.isTranslatable).count == translated.count else { return }
+        let completed = Dictionary(uniqueKeysWithValues: translated.enumerated().map { ($0.offset, $0.element) })
+        output = .paragraphs(PageProgress(completed: completed).displayParagraphs(from: paragraphs))
     }
 
     private func cacheAndShow(_ translated: [String], for request: Request) {
@@ -454,7 +555,7 @@ final class BooksTranslation: NSObject, NSMenuDelegate {
     }
 
     private var availableTargets: [Locale.Language]? {
-        guard engine == .ollama else { return languages }
+        guard engine != .system else { return languages }
         let fallback = ["en", "zh-Hans", "zh-Hant", "ja", "ko", "de", "es", "fr", "it", "pt", "ru"]
         var targets = languages.flatMap { $0.isEmpty ? nil : $0 }
             ?? fallback.map { Locale.Language(identifier: $0) }
@@ -488,8 +589,10 @@ final class BooksTranslation: NSObject, NSMenuDelegate {
         }
     }
 
+    private var usesOllama: Bool { engine == .ollama || mode != .translation }
+
     private func refreshOllamaModels() {
-        guard (engine == .ollama || mode == .summary), modelListTask == nil else { return }
+        guard usesOllama, modelListTask == nil else { return }
 #if DEBUG
         if usesFixtureTranslation { return }
 #endif
@@ -511,7 +614,7 @@ final class BooksTranslation: NSObject, NSMenuDelegate {
             if modelList != refreshed {
                 modelList = refreshed
                 updateModelMenu()
-                if (engine == .ollama || mode == .summary), (previousModel == nil || previousModel != selectedOllamaModel) {
+                if usesOllama, (previousModel == nil || previousModel != selectedOllamaModel) {
                     prepareRequest()
                 }
             }
@@ -551,13 +654,22 @@ final class BooksTranslation: NSObject, NSMenuDelegate {
         menu.addItem(withTitle: engineMenu.title, action: nil, keyEquivalent: "").submenu = engineMenu
 
         modelMenu = nil
-        if engine == .ollama {
+        if engine == .ollama || mode == .vocabulary {
             let models = NSMenu(title: String(localized: "Model"))
             models.delegate = self
             modelMenu = models
             updateModelMenu()
             menu.addItem(withTitle: models.title, action: nil, keyEquivalent: "").submenu = models
         }
+        menu.addItem(.separator())
+        let settings = menu.addItem(
+            withTitle: String(localized: "OpenAI Settings…"), action: #selector(showOpenAISettings), keyEquivalent: ""
+        )
+        settings.target = self
+    }
+
+    @objc private func showOpenAISettings() {
+        openAISettings.present()
     }
 
     private func updateModelMenu() {
@@ -584,12 +696,12 @@ final class BooksTranslation: NSObject, NSMenuDelegate {
 
     func retryTranslation() {
         guard case .translationUnavailable = output else { return }
-        if engine == .system, languages?.isEmpty == true {
+        if mode == .translation, engine == .system, languages?.isEmpty == true {
             languages = nil
             updateMenu()
             loadSystemLanguages()
         }
-        if (engine == .ollama || mode == .summary), selectedOllamaModel == nil { refreshOllamaModels() }
+        if usesOllama, selectedOllamaModel == nil { refreshOllamaModels() }
         prepareRequest()
     }
 
@@ -619,7 +731,7 @@ final class BooksTranslation: NSObject, NSMenuDelegate {
     }
 
     @objc private func selectModel(_ sender: NSMenuItem) {
-        guard engine == .ollama, let name = sender.representedObject as? String,
+        guard engine == .ollama || mode == .vocabulary, let name = sender.representedObject as? String,
               name != selectedOllamaModel?.name,
               case .loaded(let models) = modelList,
               models.contains(where: { $0.name == name }) else { return }

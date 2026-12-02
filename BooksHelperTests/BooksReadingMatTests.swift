@@ -6,6 +6,38 @@ import Testing
 
 @MainActor
 struct BooksReadingMatTests {
+    @Test func vocabularyTabDisplaysTheCurrentPageAndItsEmptyState() throws {
+        let view = BooksReadingMat(frame: CGRect(x: 0, y: 0, width: 320, height: 516))
+        view.rightWidth = 320
+        let translation = BooksTranslation()
+        translation.startForUITests()
+        view.onSelectMode = { translation.selectMode($0) }
+        translation.onOutputChange = { view.show($0) }
+        translation.update(.paragraphs([BooksParagraph(text: "Cache", top: 0, height: 50)]))
+        view.layout()
+
+        let picker = try #require(view.subviews.compactMap { $0 as? NSSegmentedControl }.first)
+        let segment = BooksSidebarMode.vocabulary.rawValue
+        #expect(picker.label(forSegment: segment) == "Key Vocabulary")
+        #expect(view.bounds.contains(picker.frame))
+        picker.selectedSegment = segment
+        #expect(picker.sendAction(picker.action, to: picker.target))
+        view.layout()
+
+        let notes = try #require(view.subviews.compactMap { $0 as? NSScrollView }
+            .first { !$0.isHidden }?.documentView as? NSTextView)
+        #expect(notes.string == "Cache\nA definition for the fixture term.")
+        translation.update(.paragraphs([BooksParagraph(text: "Latency", top: 0, height: 50)]))
+        view.layout()
+        #expect(notes.string == "Latency\nA definition for the fixture term.")
+
+        view.show(.vocabulary([]))
+        view.layout()
+        let status = try #require(view.subviews.compactMap { $0 as? NSTextField }.first)
+        #expect(!status.isHidden)
+        #expect(status.stringValue == "No key vocabulary found on this page.")
+    }
+
     @Test func rightEdgeIsAResizeHandleAndTextStaysInTheExposedArea() throws {
         let view = BooksReadingMat(frame: CGRect(x: 0, y: 0, width: 8, height: 516))
         let reader = try #require(view.subviews.compactMap { $0 as? NSScrollView }.first)
@@ -214,7 +246,7 @@ struct BooksReadingMatTests {
         let texts = document.subviews.compactMap { ($0 as? NSTextView)?.string }
         #expect(texts.contains("译文"))
 
-        paragraph.text = "译文已完成。"
+        paragraph.replaceWithTranslation("译文已完成。")
         paragraph.translationPrefix = nil
         paragraph.isTranslationPlaceholder = false
         view.show(.paragraphs([paragraph]))
@@ -228,6 +260,47 @@ struct BooksReadingMatTests {
         #expect(finishing.opacity == 0)
         try await Task.sleep(for: .milliseconds(200))
         #expect(finishing.superlayer == nil)
+    }
+
+    @Test func originalFontRunsSurviveNewlinesAndTranslationUsesThePrimaryFont() throws {
+        let document = BooksParagraphDocument()
+        let viewport = CGSize(width: 280, height: 160)
+        let normal = BooksParagraph.Font(name: "Times Roman", family: "Times", visibleName: nil, size: 19.5)
+        let bold = BooksParagraph.Font(name: "Times Bold", family: "Times", visibleName: nil, size: 19.5)
+        let source = "📚 Source\n\nBold"
+        let boldRange = (source as NSString).range(of: "Bold")
+        var paragraph = BooksParagraph(text: source, top: 0, height: 100, typography: .init(runs: [
+            .init(range: NSRange(location: 0, length: boldRange.location), font: normal),
+            .init(range: boldRange, font: bold),
+        ]))
+
+        func storage(for text: String) throws -> NSTextStorage {
+            let view = document.subviews.compactMap { $0 as? NSTextView }.first { $0.string == text }
+            return try #require(view?.textStorage)
+        }
+
+        paragraph.isTranslationPlaceholder = true
+        paragraph.translationPrefix = "A 译文"
+        _ = document.show([paragraph], viewport: viewport, topOffset: 0)
+        let original = try storage(for: "📚 Source Bold")
+        let originalBoldRange = (original.string as NSString).range(of: "Bold")
+        let originalFont = try #require(original.attribute(.font, at: 3, effectiveRange: nil) as? NSFont)
+        let boldFont = try #require(original.attribute(.font, at: originalBoldRange.location, effectiveRange: nil) as? NSFont)
+        #expect(originalFont.familyName == "Times")
+        #expect(originalFont.pointSize == 19.5)
+        #expect(NSFontManager.shared.traits(of: boldFont).contains(.boldFontMask))
+        let prefix = try storage(for: "A 译文")
+        #expect(prefix.attribute(.font, at: 0, effectiveRange: nil) as? NSFont == originalFont)
+        let fallbackFont = try #require(prefix.attribute(.font, at: 2, effectiveRange: nil) as? NSFont)
+        #expect(fallbackFont.pointSize == originalFont.pointSize)
+
+        paragraph.replaceWithTranslation("A 完整译文")
+        paragraph.isTranslationPlaceholder = false
+        paragraph.translationPrefix = nil
+        _ = document.show([paragraph], viewport: viewport, topOffset: 0)
+        let translated = try storage(for: "A 完整译文")
+        #expect(translated.attribute(.font, at: 0, effectiveRange: nil) as? NSFont == originalFont)
+        #expect(translated.attribute(.font, at: 2, effectiveRange: nil) as? NSFont == fallbackFont)
     }
 
     @Test func wideningSidebarRemovesTruncationWithoutMovingSourceAnchor() throws {

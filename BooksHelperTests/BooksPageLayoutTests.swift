@@ -22,13 +22,13 @@ struct BooksPageLayoutTests {
 
     @Test func crossPageParagraphUsesTheBottomOfOnePageAndTheTopOfTheOther() {
         let viewport = CGRect(x: 0, y: 0, width: 924, height: 698)
-        let blocks = [
-            ("Left opening", CGRect(x: 57, y: 60, width: 370, height: 100)),
-            ("Left following", CGRect(x: 57, y: 180, width: 370, height: 280)),
-            ("Cross-page paragraph", CGRect(x: 57, y: 60, width: 810, height: 550)),
-            ("Right following", CGRect(x: 493, y: 180, width: 374, height: 150)),
+        let blocks: [BooksPageLayout.TextBlock] = [
+            .init(text: "Left opening", frame: CGRect(x: 57, y: 60, width: 370, height: 100)),
+            .init(text: "Left following", frame: CGRect(x: 57, y: 180, width: 370, height: 280)),
+            .init(text: "Cross-page paragraph", frame: CGRect(x: 57, y: 60, width: 810, height: 550)),
+            .init(text: "Right following", frame: CGRect(x: 493, y: 180, width: 374, height: 150)),
         ]
-        let divider = BooksPageLayout.columnDivider(textFrames: blocks.map { $0.1 }, windowWidth: viewport.width)
+        let divider = BooksPageLayout.columnDivider(textFrames: blocks.map(\.frame), windowWidth: viewport.width)
         let paragraphs = BooksPageLayout.makeParagraphs(from: blocks, in: viewport, divider: divider)
         let crossPage = paragraphs[2]
         #expect(crossPage.text == "Cross-page paragraph")

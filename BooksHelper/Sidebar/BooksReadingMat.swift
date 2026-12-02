@@ -16,7 +16,10 @@ final class BooksReadingMat: NSView {
     private let summaryReader = NSTextView.scrollableTextView()
     private let summaryPlaceholder = BooksParagraphDocument()
     private var summaryTextView: NSTextView?
-    private let modePicker = BooksModePicker(labels: ["Translate", "Summary"], trackingMode: .selectOne, target: nil, action: nil)
+    private let modePicker = BooksModePicker(
+        labels: ["Translate", "Summary", String(localized: "Key Vocabulary")],
+        trackingMode: .selectOne, target: nil, action: nil
+    )
     private let document = BooksParagraphDocument()
     private let statusLabel = NSTextField(wrappingLabelWithString: "")
     private let loadingIndicator = NSProgressIndicator()
@@ -141,8 +144,9 @@ final class BooksReadingMat: NSView {
         )
         summaryReader.isHidden = true
         let showsToolbar = rightWidth >= BooksSidebarGeometry.minimumExpandedRightWidth && content != nil && !textFrame.isEmpty
-        let isSummaryLoading = content == .summarizing || (content == .loading && mode == .summary)
-        if !showsToolbar || !isSummaryLoading { summaryPlaceholder.stopShimmer() }
+        let isNotesLoading = content == .summarizing || content == .extractingVocabulary
+            || (content == .loading && mode != .translation)
+        if !showsToolbar || !isNotesLoading { summaryPlaceholder.stopShimmer() }
         modePicker.isHidden = !showsToolbar
         if showsToolbar {
             let size = modePicker.fittingSize
@@ -167,11 +171,15 @@ final class BooksReadingMat: NSView {
         }
         unavailableView?.isHidden = true
         if case .summary(let text) = content {
-            showSummary(text, in: textFrame)
+            showNotes(NSAttributedString(string: text, attributes: Self.summaryTextAttributes), in: textFrame)
             return
         }
-        if isSummaryLoading {
-            showSummary(nil, in: textFrame)
+        if case .vocabulary(let entries) = content, !entries.isEmpty {
+            showNotes(vocabularyText(entries), in: textFrame)
+            return
+        }
+        if isNotesLoading {
+            showNotes(nil, in: textFrame)
             return
         }
         guard case .paragraphs(let paragraphs) = content else {
@@ -194,7 +202,24 @@ final class BooksReadingMat: NSView {
         reader.isHidden = false
     }
 
-    private func showSummary(_ text: String?, in frame: CGRect) {
+    private func vocabularyText(_ entries: [BooksVocabularyEntry]) -> NSAttributedString {
+        var termAttributes = Self.summaryTextAttributes
+        termAttributes[.font] = NSFont.boldSystemFont(ofSize: 14)
+        var definitionAttributes = Self.summaryTextAttributes
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineHeightMultiple = 1.25
+        paragraph.paragraphSpacing = 10
+        definitionAttributes[.paragraphStyle] = paragraph
+        let text = NSMutableAttributedString()
+        for (index, entry) in entries.enumerated() {
+            text.append(NSAttributedString(string: entry.term + "\n", attributes: termAttributes))
+            let separator = index == entries.count - 1 ? "" : "\n"
+            text.append(NSAttributedString(string: entry.definition + separator, attributes: definitionAttributes))
+        }
+        return text
+    }
+
+    private func showNotes(_ text: NSAttributedString?, in frame: CGRect) {
         document.stopShimmer()
         reader.isHidden = true
         statusLabel.isHidden = true
@@ -206,13 +231,13 @@ final class BooksReadingMat: NSView {
                 summaryReader.documentView = summary
                 summaryReader.contentView.scroll(to: .zero)
             }
-            if summary.string != text, let storage = summary.textStorage {
-                let extendsSummary = text.hasPrefix(summary.string)
-                if extendsSummary {
-                    let suffix = String(text.dropFirst(summary.string.count))
-                    storage.append(NSAttributedString(string: suffix, attributes: Self.summaryTextAttributes))
+            if let storage = summary.textStorage, !storage.isEqual(to: text) {
+                let previousLength = storage.length
+                if mode == .summary, text.length > previousLength,
+                   text.attributedSubstring(from: NSRange(location: 0, length: previousLength)).isEqual(to: storage) {
+                    storage.append(text.attributedSubstring(from: NSRange(location: previousLength, length: text.length - previousLength)))
                 } else {
-                    storage.setAttributedString(NSAttributedString(string: text, attributes: Self.summaryTextAttributes))
+                    storage.setAttributedString(text)
                     summaryReader.contentView.scroll(to: .zero)
                 }
             }
@@ -222,7 +247,8 @@ final class BooksReadingMat: NSView {
                 summaryReader.contentView.scroll(to: .zero)
             }
             let viewport = summaryReader.contentSize
-            var placeholder = BooksParagraph(text: String(localized: "Summarizing…"), top: 0, height: viewport.height)
+            let message = mode == .vocabulary ? String(localized: "Finding key vocabulary…") : String(localized: "Summarizing…")
+            var placeholder = BooksParagraph(text: message, top: 0, height: viewport.height)
             placeholder.isTranslationPlaceholder = true
             placeholder.showsTranslationShimmer = true
             _ = summaryPlaceholder.show([placeholder], viewport: viewport, topOffset: 0)
@@ -233,6 +259,7 @@ final class BooksReadingMat: NSView {
     @objc private func selectSidebarMode(_ picker: NSSegmentedControl) {
         guard let mode = BooksSidebarMode(rawValue: picker.selectedSegment), mode != self.mode else { return }
         self.mode = mode
+        if case .translationUnavailable = content { content = nil }
         needsLayout = true
         onSelectMode?(mode)
     }
@@ -241,7 +268,11 @@ final class BooksReadingMat: NSView {
         guard self.content != content else { return }
         self.content = content
         if case .translationUnavailable(let message) = content {
-            let title: LocalizedStringKey = mode == .summary ? "Summary Unavailable" : "Translation Unavailable"
+            let title: LocalizedStringKey = switch mode {
+            case .translation: "Translation Unavailable"
+            case .summary: "Summary Unavailable"
+            case .vocabulary: "Key Vocabulary Unavailable"
+            }
             let root = TranslationUnavailableView(title: title, message: message) { [weak self] in
                 self?.onRetryTranslation?()
             }
@@ -263,12 +294,15 @@ final class BooksReadingMat: NSView {
         let isLoading: Bool
         switch content {
         case .loading:
-            text = mode == .summary ? String(localized: "Summarizing…") : String(localized: "Translating…")
+            text = String(localized: "Translating…")
             isLoading = true
         case .noText:
             text = String(localized: "No readable text on this page.")
             isLoading = false
-        case .translationUnavailable, .paragraphs, .summary, .summarizing:
+        case .vocabulary:
+            text = String(localized: "No key vocabulary found on this page.")
+            isLoading = false
+        case .translationUnavailable, .paragraphs, .summary, .summarizing, .extractingVocabulary:
             return
         }
         if statusLabel.stringValue != text { statusLabel.stringValue = text }

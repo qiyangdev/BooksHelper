@@ -1,6 +1,12 @@
 import CoreGraphics
 
 nonisolated enum BooksPageLayout {
+    struct TextBlock {
+        let text: String
+        let frame: CGRect
+        var typography: BooksParagraph.Typography = .init()
+    }
+
     static func columnDivider(textFrames: [CGRect], windowWidth: CGFloat) -> CGFloat? {
         let blocks = textFrames.filter { $0.width >= windowWidth * 0.2 }
         for left in blocks {
@@ -17,7 +23,7 @@ nonisolated enum BooksPageLayout {
     }
 
     static func makeParagraphs(
-        from blocks: [(text: String, frame: CGRect)], in viewport: CGRect, divider: CGFloat?
+        from blocks: [TextBlock], in viewport: CGRect, divider: CGFloat?
     ) -> [BooksParagraph] {
         let visible = blocks.map { block in
             let bounds = block.frame.intersection(viewport)
@@ -38,9 +44,12 @@ nonisolated enum BooksPageLayout {
 
         return blocks.indices.map { index in
             let rect = visible[index]
-            let text = blocks[index].text
+            let block = blocks[index]
             if let column = columns[index] {
-                return BooksParagraph(text: text, top: rect.minY.rounded(), height: ceil(rect.height), column: column)
+                return BooksParagraph(
+                    text: block.text, top: rect.minY.rounded(), height: ceil(rect.height),
+                    column: column, typography: block.typography
+                )
             }
 
             // Books supplies one union rectangle for a paragraph that continues onto the other page.
@@ -54,8 +63,8 @@ nonisolated enum BooksPageLayout {
                 column: startColumn.opposite, top: rect.minY.rounded(), height: max(0, floor(end - rect.minY))
             )
             return BooksParagraph(
-                text: text, top: start.rounded(), height: max(0, floor(rect.maxY - start)),
-                column: startColumn, continuation: continuation
+                text: block.text, top: start.rounded(), height: max(0, floor(rect.maxY - start)),
+                column: startColumn, continuation: continuation, typography: block.typography
             )
         }
     }
